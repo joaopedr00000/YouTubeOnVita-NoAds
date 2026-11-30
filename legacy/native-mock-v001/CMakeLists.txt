@@ -12,10 +12,10 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 option(YTV_AUTOTEST "Run deterministic in-app emulator checks and exit" OFF)
 set(VITA_APP_NAME "YouTube Vita Preview")
-set(VITA_TITLEID "YTVP00001")
+set(VITA_TITLEID "YTNS00005")
 if(YTV_AUTOTEST)
   set(VITA_APP_NAME "YT Vita Self-Test")
-  set(VITA_TITLEID "YTVT00001")
+  set(VITA_TITLEID "YTNS00006")
 endif()
 
 set(VITA_VERSION "00.01")

@@ -44,7 +44,7 @@ bool is_open(SbStorageRecord r){
   return false;
 }
 constexpr int64_t max_bytes=8*1024*1024;
-constexpr char dir[]="ux0:data/youtubevita-noads/storage";
+constexpr char dir[]="ux0:data/youtubevita-noads-v2/storage";
 // Record name -> file. Cobalt's record names may contain dots or exceed
 // 64 chars; those used to be rejected, which silently disabled persistence
 // (cookies, localStorage, sign-in). Names are now sanitized ([A-Za-z0-9_-],
@@ -242,7 +242,7 @@ SbStorageRecord SbStorageOpenRecord(SbUser user,const char* name){
     SbLogRaw(line);
   }
   if(!named)return nullptr;
-  sceIoMkdir("ux0:data/youtubevita-noads",0777);
+  sceIoMkdir("ux0:data/youtubevita-noads-v2",0777);
   sceIoMkdir(dir,0777);
   {
     // Once per run: encrypt every record still in plaintext (records Cobalt
