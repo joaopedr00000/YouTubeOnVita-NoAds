@@ -103,7 +103,7 @@ _Unofficial client for PS Vita_
 ### Install and update
 
 Install using **FMVita/VitaShell** or the [**Wolff's Store**](https://wolffsroom.github.io/WolffsRoomSite/).
-Both editions can be installed side by side, with separate LiveArea bubbles (**YTVNX0001** / **YTVNX0002**). To update, install the new VPK over the old one. **Fork v0.0.3 and later** store sessions, settings, downloads, cache and logs under `ux0:data/youtubevita-noads/`, separate from the original application's directory. v0.0.1 used `ux0:data/youtubevita/`; **v0.0.2 does not automatically migrate credentials or other files**. Sign in again after updating; do not delete the old data directory. See [fork data isolation notes](docs/FORK_DATA_ISOLATION_V0_0_2.md).
+Both editions can be installed side by side, with separate LiveArea bubbles (**YTVNX0001** / **YTVNX0002**). To update, install the new VPK over the old one. **Fork v0.0.3 and later** store sessions, settings, downloads, cache and logs under `ux0:data/youtubevita-noads-v2/`, separate from the original application's directory. v0.0.1 used `ux0:data/youtubevita/`; **v0.0.2 does not automatically migrate credentials or other files**. Sign in again after updating; do not delete the old data directory. See [fork data isolation notes](docs/FORK_DATA_ISOLATION_V0_0_2.md).
 
 > [!TIP]
 > **Crash right after the startup animation?**
@@ -192,7 +192,7 @@ Open **Add-ons** with **SELECT** or a three-finger tap. These tools extend the o
 
 ### MP4 and MP3 downloads
 
-Save available videos as **MP4** or encode audio locally to **MP3 (160 kbps)**. New MP3s may include **1:1 square cover art**. With fork v0.0.3, files are saved to `ux0:data/youtubevita-noads/downloads/`.
+Save available videos as **MP4** or encode audio locally to **MP3 (160 kbps)**. New MP3s may include **1:1 square cover art**. With fork v0.0.3, files are saved to `ux0:data/youtubevita-noads-v2/downloads/`.
 
 Available qualities depend on YouTube's provided streams. Only download content you have permission to save.
 
@@ -316,7 +316,7 @@ These measures help protect local data but do **not** make the client an officia
 - Certain video formats, DRM-protected content and Full HD streams may not work.
 - The YouTube service may change on uncertified devices.
 
-For crash reports, share reproduction steps and the applicable logs (`ux0:data/youtubevita/` for v0.0.1, or `ux0:data/youtubevita-noads/` for v0.0.2 and later), **not stored account or session data**.
+For crash reports, share reproduction steps and the applicable logs (`ux0:data/youtubevita/` for v0.0.1, or `ux0:data/youtubevita-noads-v2/` for v0.0.2 and later), **not stored account or session data**.
 
 ---
 
@@ -444,3 +444,6 @@ Use the software responsibly, in accordance with applicable service terms and la
 **Vita means life!**
 
 </div>
+
+## Next update: independent installation (unreleased)
+New production IDs `YTNS00001` and `YTNS00002` (Lite); native candidate IDs `YTNS00003` and `YTNS00004`. Laboratory IDs use `YTNS10001`–`YTNS10016`. Legacy packages and data remain untouched. The new source uses `ux0:data/youtubevita-noads-v2`. See [backup instructions](docs/TITLE_ID_BACKUP.md).
