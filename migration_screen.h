@@ -1,4 +1,4 @@
-/* First-run identity notice. No old file is written, moved or removed. */
+/* First-run identity notice and optional fork preferences import. No old file is modified or removed. */
 #ifndef FORK_MIGRATION_SCREEN_H
 #define FORK_MIGRATION_SCREEN_H
 #include <psp2/ctrl.h>
@@ -29,13 +29,56 @@ static void mig_text(uint32_t *p,int x,int y,int scale,const char *s,uint32_t co
  }
 }
 static int mig_exists(const char *path){SceIoStat st;return path&&sceIoGetstat(path,&st)>=0;}
+/* Use a visible, non-empty marker and recognize already initialized data.
+ * Legacy files are only inspected; only the old fork's addons.cfg can be imported. */
+static int mig_path(char *out,size_t size,const char *dir,const char *leaf){
+ if(!dir||!*dir)return 0;
+ int n=snprintf(out,size,"%s/%s",dir,leaf);
+ return n>0&&(size_t)n<size;
+}
+static int mig_file_exists(const char *dir,const char *leaf){
+ char p[256];return mig_path(p,sizeof(p),dir,leaf)&&mig_exists(p);
+}
+static int mig_initialized(const char *dir){
+ return mig_file_exists(dir,"migration-complete-v2.txt")||
+        mig_file_exists(dir,".identity-notice-v1")||
+        mig_file_exists(dir,"storage")||
+        mig_file_exists(dir,"addons.cfg");
+}
+static int mig_save_marker(const char *dir){
+ char p[256];static const char data[]="migration-notice-confirmed-v2\n";
+ if(!mig_path(p,sizeof(p),dir,"migration-complete-v2.txt"))return 0;
+ sceIoMkdir(dir,0777);
+ if(mig_exists(p))return 1;
+ SceUID f=sceIoOpen(p,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_EXCL,0666);
+ if(f<0)return mig_exists(p);
+ int written=sceIoWrite(f,data,sizeof(data)-1);
+ int closed=sceIoClose(f);
+ if(written!=(int)(sizeof(data)-1)||closed<0){sceIoRemove(p);return 0;}
+ return mig_exists(p);
+}
+static int mig_import_addons(const char *new_dir,const char *old_data){
+ char src[256],dst[256],buf[384];
+ if(!mig_path(src,sizeof(src),old_data,"addons.cfg")||
+    !mig_path(dst,sizeof(dst),new_dir,"addons.cfg"))return 0;
+ if(mig_exists(dst)||!mig_exists(src))return 1;
+ SceUID in=sceIoOpen(src,SCE_O_RDONLY,0);if(in<0)return 0;
+ int n=sceIoRead(in,buf,sizeof(buf));int closed=sceIoClose(in);
+ if(n<=0||n>=(int)sizeof(buf)||closed<0)return 0;
+ sceIoMkdir(new_dir,0777);
+ SceUID out=sceIoOpen(dst,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_EXCL,0666);
+ if(out<0)return mig_exists(dst);
+ int written=sceIoWrite(out,buf,n);closed=sceIoClose(out);
+ if(written!=n||closed<0){sceIoRemove(dst);return 0;}
+ return 1;
+}
 /* Return 0 to exit before normal initialization, 1 to continue. No automatic backup
  * claim: the user explicitly confirms their PC backup or chooses a fresh start. */
 static int fork_migration_screen(const char *new_dir,const char *old_id,const char *new_id,const char *old_data,const char *extra_data){
- char marker[256],old_app[96],ids[100]; 
- if(snprintf(marker,sizeof(marker),"%s/.identity-notice-v1",new_dir)>=(int)sizeof(marker))return 1;
+ char old_app[96],ids[100];
+ if(mig_initialized(new_dir)){mig_save_marker(new_dir);return 1;}
  snprintf(old_app,sizeof(old_app),"ux0:app/%s",old_id);
- if(mig_exists(marker)||(!mig_exists(old_app)&&!mig_exists(old_data)&&!mig_exists(extra_data)))return 1;
+ if(!mig_exists(old_app)&&!mig_exists(old_data)&&!mig_exists(extra_data))return 1;
  SceDisplayFrameBuf saved,frame;memset(&saved,0,sizeof(saved));saved.size=sizeof(saved);
  if(sceDisplayGetFrameBuf(&saved,SCE_DISPLAY_SETBUF_NEXTFRAME)<0)saved.base=NULL;
  SceUID block=sceKernelAllocMemBlock("ForkMigration",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,MIG_BYTES,NULL);
@@ -49,8 +92,8 @@ static int fork_migration_screen(const char *new_dir,const char *old_id,const ch
  mig_text(pixels,42,175,2,"OLD APP AND DATA WILL NOT BE DELETED.",0xffffffff);
  mig_text(pixels,42,205,2,"APP ANTIGO E DADOS SERAO PRESERVADOS.",0xffffffff);
  mig_text(pixels,42,255,2,"BACK UP VIA VITASHELL USB AND PC TOOL.",0xffe5d3ff);
- mig_text(pixels,42,285,2,"BACKUP PRIVADO NO PC. LOGIN SEPARADO.",0xffe5d3ff);
- mig_rect(pixels,42,335,876,45,0xff375f31);mig_text(pixels,58,350,2,"X - BACKUP DONE / BACKUP FEITO",0xffffffff);
+ mig_text(pixels,42,285,2,"LOGIN SEPARADO. X IMPORTA PREFERENCIAS.",0xffe5d3ff);
+ mig_rect(pixels,42,335,876,45,0xff375f31);mig_text(pixels,58,350,2,"X - BACKUP FEITO / IMPORTAR CONFIG",0xffffffff);
  mig_rect(pixels,42,390,876,45,0xff573e38);mig_text(pixels,58,405,2,"O - EXIT / SAIR PARA BACKUP",0xffffffff);
  mig_rect(pixels,42,445,876,45,0xff57504a);mig_text(pixels,58,460,2,"TRIANGLE - CONTINUE WITHOUT BACKUP",0xffffffff);
  memset(&frame,0,sizeof(frame));frame.size=sizeof(frame);frame.base=pixels;frame.pitch=MIG_PITCH;
@@ -62,13 +105,15 @@ static int fork_migration_screen(const char *new_dir,const char *old_id,const ch
   int now=(int)(pad.buttons&(SCE_CTRL_CROSS|SCE_CTRL_CIRCLE|SCE_CTRL_TRIANGLE));
   if(previous>=0&&now!=0&&previous==0){
    if(now==SCE_CTRL_CIRCLE){decision=0;break;}
-   if(now==SCE_CTRL_CROSS||now==SCE_CTRL_TRIANGLE){decision=1;break;}
+   if(now==SCE_CTRL_CROSS){decision=2;break;}
+   if(now==SCE_CTRL_TRIANGLE){decision=1;break;}
   }previous=now;
  }
  /* Never free a buffer while it is still scanned out. */
  if(sceDisplaySetFrameBuf(saved.base?&saved:NULL,SCE_DISPLAY_SETBUF_NEXTFRAME)>=0&&sceDisplayWaitSetFrameBuf()>=0)sceKernelFreeMemBlock(block);
  else return 0;
- if(decision){sceIoMkdir(new_dir,0777);SceUID f=sceIoOpen(marker,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_EXCL,0600);if(f>=0)sceIoClose(f);}
- return decision;
+ if(decision==2&&!mig_import_addons(new_dir,old_data))return 0;
+ if(decision&&!mig_save_marker(new_dir)&&!mig_initialized(new_dir))return 0;
+ return decision!=0;
 }
 #endif
