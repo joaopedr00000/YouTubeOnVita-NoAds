@@ -25,14 +25,28 @@ const files = [
   "experiments/cobalt/vita/gn_overlay/starboard/vita/armv7/port_storage.cpp",
   "experiments/cobalt/vita/gn_overlay/starboard/vita/armv7/platform15.cpp"
 ];
-const legacy = /ux0:data\/youtubevita(?!-noads)(?:\/|["']|$)/;
+const legacy = /ux0:data\/youtubevita(?:-noads)?(?=[/"']|$)/;
+const upstream = /ux0:data\/youtubevita(?=[/"']|$)/;
+// Standalone probes and the GN overlay are not linked into the VPK's native port.
+const probe = filename => filename.endsWith('/main_test.cpp') || filename.includes('/gn_overlay/');
+const migrationNotice = '  if(!fork_migration_screen("ux0:data/youtubevita-noads-v2","YTVCB0001",YTV_FORK_TITLE_ID,"ux0:data/youtubevita-noads","ux0:data/youtubevita")) return 0;';
 for (const filename of files) {
   const source = fs.readFileSync(path.join(root,filename),'utf8');
-  assert.ok(source.includes('ux0:data/youtubevita-noads'), filename+': missing fork data root');
-  assert.ok(!legacy.test(source), filename+': still references original app data directory');
+  if (probe(filename)) {
+    assert.ok(source.includes('ux0:data/youtubevita-noads'), filename+': missing fork probe data root');
+    assert.ok(!upstream.test(source), filename+': references upstream app data');
+    continue;
+  }
+  assert.ok(source.includes('ux0:data/youtubevita-noads-v2'), filename+': missing current fork data root');
+  let runtime = source;
+  if (filename.endsWith('/relocate_elf.c')) {
+    assert.equal(source.split(migrationNotice).length, 2, 'migration notice must occur exactly once');
+    runtime = source.replace(migrationNotice, '');
+  }
+  assert.ok(!legacy.test(runtime), filename+': legacy data path outside migration notice');
 }
 const storage = fs.readFileSync(path.join(root,'experiments/cobalt/vita/port_storage.cpp'),'utf8');
 assert.ok(storage.includes('"YouTubeVita-NoAds/storage/v1"'), 'fork storage needs distinct encryption key domain');
 const addon = fs.readFileSync(path.join(root,'experiments/cobalt/vita/port_addons.cpp'),'utf8');
-assert.ok(addon.includes('ux0:picture/YouTubeVita-NoAds'), 'screenshots should be kept separate too');
+assert.ok(addon.includes('ux0:picture/YouTubeVita-NoAds-v2'), 'screenshots should be kept separate too');
 console.log('PASS: isolated data root in '+files.length+' runtime/test files');
