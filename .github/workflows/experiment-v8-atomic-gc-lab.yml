@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/experiment-v8-atomic-gc-lab.yml'
       - 'tools/experiments/patch_v8_atomic_gc.py'
+      - 'tools/test_*.cjs'
       - 'experiments/**'
   workflow_dispatch:
 
