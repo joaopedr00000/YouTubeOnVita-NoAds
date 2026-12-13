@@ -1,7 +1,7 @@
-name: Build PS Vita crash fix with proven experimental NoAds Cobalt
+name: Build PS Vita stability candidate with verified Atomic GC Cobalt
 on:
   workflow_dispatch:
-  # Rebuild the verified NoAds runtime only on explicit request.
+  # Repackage verified Atomic GC runtime only on explicit request.
 permissions:
   contents: read
   actions: read
@@ -19,11 +19,11 @@ jobs:
         run: |
           node tools/test_vm_data_mappings.cjs
           node tools/test_sponsorblock_threading.cjs
-      - name: Download exact previous working Cobalt (25 Nov 2026)
+      - name: Download verified Atomic GC Cobalt (migration hotfix)
         uses: actions/download-artifact@v4
         with:
           name: cobalt-vita-candidate-input
-          run-id: 45571393792
+          run-id: 47763855674
           repository: ${{ github.repository }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: candidate
@@ -35,11 +35,13 @@ jobs:
           test -s candidate/cobalt_candidate_profile.h
           test -d candidate/content
           (cd candidate && sha256sum -c SHA256SUMS)
-          printf '%s\n' '1aa4c117417f943e5f6595edcdf5ab462ab4f6e6f1074829bd3111538291a7c4  candidate/libcobalt.so' | sha256sum -c -
-          grep -Fq 'CANDIDATE_SHA256 "1aa4c117417f943e5f6595edcdf5ab462ab4f6e6f1074829bd3111538291a7c4"' candidate/cobalt_candidate_profile.h
+          printf '%s\n' '2b99fac8439e291e91346dee0f92cd48b6a3e579279dd67be5557c663beff3bf  candidate/libcobalt.so' | sha256sum -c -
+          grep -Fq 'CANDIDATE_SHA256 "2b99fac8439e291e91346dee0f92cd48b6a3e579279dd67be5557c663beff3bf"' candidate/cobalt_candidate_profile.h
           grep -aq 'ytv-adblock-preload.js' candidate/libcobalt.so
-          echo 'Verified original experimental NoAds Cobalt, SHA256 1aa4c117417f943e5f6595edcdf5ab462ab4f6e6f1074829bd3111538291a7c4' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Source: successful main experimental build 45571393792, not the upstream partial-filter baseline.' >> "$GITHUB_STEP_SUMMARY"
+          grep -aq -- '--single-threaded-gc' candidate/libcobalt.so
+          grep -aq -- '--noincremental_marking' candidate/libcobalt.so
+          echo 'Verified Atomic GC experimental NoAds Cobalt, SHA256 2b99fac8439e291e91346dee0f92cd48b6a3e579279dd67be5557c663beff3bf' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Source: successful Atomic GC migration hotfix build 47763855674, not the upstream partial-filter baseline.' >> "$GITHUB_STEP_SUMMARY"
       - name: Stage exact runtime for reusable VPK build
         uses: actions/upload-artifact@v4
         with:
