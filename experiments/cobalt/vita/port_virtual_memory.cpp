@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstdarg>
 
+extern "C" void ytv_vm_trace_record(const char*) __attribute__((weak));
 namespace {
 constexpr uint64_t kPageSize=4096u;
 // Cobalt's musl allocator maps ~508 KiB chunks; 64 slots capped it at ~32 MiB.
@@ -65,16 +66,18 @@ volatile int g_vm_fail_lines=0;
 void vm_log(const char* fmt,...){
   // Failures (YTV_LIFECYCLE_VM_*) have their own budget: the 400-line cap
   // used to be exhausted by routine map/unmap lines, hiding later failures.
-  if(strstr(fmt,"YTV_VM_TRACE")){
-    if(__sync_add_and_fetch(&g_vm_trace_lines,1)>1800)return;
-  } else if(strstr(fmt,"LIFECYCLE")){
-    if(__sync_add_and_fetch(&g_vm_fail_lines,1)>200)return;
-  } else if(__sync_add_and_fetch(&g_vm_log_lines,1)>400)return;
-  char line[200];
+  const bool trace=strstr(fmt,"YTV_VM_TRACE")!=nullptr;
+  const bool failure=strstr(fmt,"LIFECYCLE")!=nullptr;
+  char line[256];
   va_list ap;
   va_start(ap,fmt);
   vsnprintf(line,sizeof(line),fmt,ap);
   va_end(ap);
+  // Circular crash journal is independent of verbose.txt and the text-log caps.
+  if(ytv_vm_trace_record)ytv_vm_trace_record(line);
+  if(trace){if(__sync_add_and_fetch(&g_vm_trace_lines,1)>1800)return;}
+  else if(failure){if(__sync_add_and_fetch(&g_vm_fail_lines,1)>200)return;}
+  else if(__sync_add_and_fetch(&g_vm_log_lines,1)>400)return;
   SbLogRaw(line);
 }
 bool safe_align(int64_t wanted,uint64_t* rounded) {

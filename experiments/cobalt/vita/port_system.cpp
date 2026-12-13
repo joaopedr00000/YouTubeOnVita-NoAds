@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <pthread.h>
 
 namespace {
 const char* const kLocales[] = {
@@ -192,7 +193,7 @@ namespace {
 // Optional overrides for performance experiments, read once from
 // ux0:data/youtubevita-noads-v2/cobalt_config.txt: "rasterizer=hardware",
 // "jit=0", "swap_interval=0".
-struct Overrides { char rasterizer[24]; int jit; int swap_interval; int affinity; bool loaded; };
+struct Overrides { char rasterizer[24]; int jit; int swap_interval; int affinity; int cpu_cores; };
 // affinity defaults to 0 since v0.37: with MainWebModule alone on core 0 a
 // busy wait there froze the UI on hardware (v0.36 "frezee" log).
 #if defined(YTV_V8_JITLESS_DIAGNOSTIC)
@@ -200,16 +201,12 @@ constexpr int kDefaultJit = 0;  // diagnostic only; jit=1 in cobalt_config.txt o
 #else
 constexpr int kDefaultJit = 1;
 #endif
-Overrides g_ovr = {"direct-gles", kDefaultJit, 1, 0, false};
-void load_overrides(){
-  if(g_ovr.loaded)return;
-  g_ovr.loaded=true;
+Overrides g_ovr = {"direct-gles", kDefaultJit, 1, 0, 3};
+pthread_once_t g_overrides_once=PTHREAD_ONCE_INIT;
+void load_overrides_once(){
   int fd=sceIoOpen("ux0:data/youtubevita-noads-v2/cobalt_config.txt",SCE_O_RDONLY,0);
-  if(fd<0)return;
-  char buf[256]={0};
-  int n=sceIoRead(fd,buf,sizeof(buf)-1);
-  sceIoClose(fd);
-  if(n<=0)return;
+  char buf[1024]={0};
+  if(fd>=0){ int n=sceIoRead(fd,buf,sizeof(buf)-1); sceIoClose(fd); if(n<0)buf[0]=0; }
   char* line=buf;
   while(line && *line){
     char* next=strchr(line,'\n'); if(next)*next++=0;
@@ -218,16 +215,19 @@ void load_overrides(){
       if(!strcmp(key,"rasterizer"))snprintf(g_ovr.rasterizer,sizeof(g_ovr.rasterizer),"%s",val);
       else if(!strcmp(key,"jit"))g_ovr.jit=atoi(val);
       else if(!strcmp(key,"swap_interval"))g_ovr.swap_interval=atoi(val);
-      else if(!strcmp(key,"affinity"))g_ovr.affinity=atoi(val);
+      else if(!strcmp(key,"affinity"))g_ovr.affinity=atoi(val)!=0;
+      else if(!strcmp(key,"cpu_cores") && (!strcmp(val,"3")||!strcmp(val,"4")))g_ovr.cpu_cores=atoi(val);
     }
     line=next;
   }
-  char msg[128];
-  snprintf(msg,sizeof(msg),"YTV_LIFECYCLE_CONFIG rasterizer=%s jit=%d swap_interval=%d affinity=%d\n",
-           g_ovr.rasterizer,g_ovr.jit,g_ovr.swap_interval,g_ovr.affinity);
+  char msg[160];
+  snprintf(msg,sizeof(msg),"YTV_LIFECYCLE_CONFIG rasterizer=%s jit=%d swap_interval=%d affinity=%d cpu_cores=%d\n",
+           g_ovr.rasterizer,g_ovr.jit,g_ovr.swap_interval,g_ovr.affinity,g_ovr.cpu_cores);
   SbLogRaw(msg);
 }
+void load_overrides(){pthread_once(&g_overrides_once,load_overrides_once);}
 }  // namespace
+extern "C" int ytv_cfg_cpu_cores(){load_overrides();return g_ovr.cpu_cores;}
 extern "C" int ytv_cfg_affinity(){load_overrides();return g_ovr.affinity;}
 namespace {
 const char* cfg_exit_strategy(){return "stop";}

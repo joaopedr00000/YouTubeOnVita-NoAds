@@ -62,7 +62,7 @@ void sync_error(const char* what, int code) {
 }
 
 bool parking_lot() {
-  if (g_lot_state == 2) return true;
+  if (__atomic_load_n(&g_lot_state,__ATOMIC_ACQUIRE) == 2) return true;
   if (__sync_bool_compare_and_swap(&g_lot_state, 0, 1)) {
     bool ok = true;
     for (int i = 0; i < kBuckets && ok; i++) {
@@ -70,12 +70,11 @@ bool parking_lot() {
       int r = sceKernelCreateLwMutex(&g_buckets[i].lock, "SbParkLock", 0, 0, nullptr);
       if (r < 0) { sync_error("parking_lot", r); ok = false; }
     }
-    __sync_synchronize();
-    g_lot_state = ok ? 2 : 3;
+    __atomic_store_n(&g_lot_state,ok ? 2u : 3u,__ATOMIC_RELEASE);
     return ok;
   }
-  while (g_lot_state == 1) sceKernelDelayThread(50);
-  return g_lot_state == 2;
+  while (__atomic_load_n(&g_lot_state,__ATOMIC_ACQUIRE) == 1) sceKernelDelayThread(50);
+  return __atomic_load_n(&g_lot_state,__ATOMIC_ACQUIRE) == 2;
 }
 
 // One semaphore per thread, kept in a table keyed by the kernel thread id
@@ -94,14 +93,13 @@ bool thread_alive(SceUID tid) {
   return sceKernelGetThreadInfo(tid, &info) >= 0;
 }
 SceUID thread_sema() {
-  if (g_sema_lock_state != 2) {
+  if (__atomic_load_n(&g_sema_lock_state,__ATOMIC_ACQUIRE) != 2) {
     if (__sync_bool_compare_and_swap(&g_sema_lock_state, 0, 1)) {
       int r = sceKernelCreateLwMutex(&g_sema_lock, "SbSemaTable", 0, 0, nullptr);
-      __sync_synchronize();
-      g_sema_lock_state = r >= 0 ? 2 : 3;
+      __atomic_store_n(&g_sema_lock_state,r >= 0 ? 2u : 3u,__ATOMIC_RELEASE);
     }
-    while (g_sema_lock_state == 1) sceKernelDelayThread(50);
-    if (g_sema_lock_state != 2) return -1;
+    while (__atomic_load_n(&g_sema_lock_state,__ATOMIC_ACQUIRE) == 1) sceKernelDelayThread(50);
+    if (__atomic_load_n(&g_sema_lock_state,__ATOMIC_ACQUIRE) != 2) return -1;
   }
   SceUID tid = sceKernelGetThreadId();
   uint32_t start = ((uint32_t)tid * 2654435761u) >> 24;  // 0..255
@@ -137,19 +135,19 @@ Bucket& bucket_for(const volatile void* address) {
   return g_buckets[(a * 2654435761u) >> 26];  // top 6 bits: 64 buckets
 }
 
-// Sleeps while *word == expected, up to timeout_us (<0: no limit). Returns
+// Sleeps while __atomic_load_n(word,__ATOMIC_ACQUIRE) == expected, up to timeout_us (<0: no limit). Returns
 // false only when the timeout elapsed. Only a wake for this very address
 // (or a timeout) ends the sleep: no herd wake-ups across addresses.
 bool futex_wait(volatile uint32_t* word, uint32_t expected, int64_t timeout_us) {
   SceUID sema = parking_lot() ? thread_sema() : -1;
   if (sema < 0) {  // degraded mode: short sleeps, never spin hot
-    if (*word == expected) sceKernelDelayThread(500);
+    if (__atomic_load_n(word,__ATOMIC_ACQUIRE) == expected) sceKernelDelayThread(500);
     return true;
   }
   Bucket& b = bucket_for(word);
   Waiter w = {word, sema, nullptr, 0};
   sceKernelLockLwMutex(&b.lock, 1, nullptr);
-  if (*word != expected) {
+  if (__atomic_load_n(word,__ATOMIC_ACQUIRE) != expected) {
     sceKernelUnlockLwMutex(&b.lock, 1);
     return true;
   }
@@ -182,7 +180,7 @@ bool futex_wait(volatile uint32_t* word, uint32_t expected, int64_t timeout_us) 
 
 // Wakes up to |count| threads parked on |word| (count < 0: all of them).
 void futex_wake(volatile uint32_t* word, int count) {
-  if (g_lot_state != 2) return;  // nobody can be parked yet
+  if (__atomic_load_n(&g_lot_state,__ATOMIC_ACQUIRE) != 2) return;  // nobody can be parked yet
   Bucket& b = bucket_for(word);
   sceKernelLockLwMutex(&b.lock, 1, nullptr);
   for (Waiter** it = &b.head; *it && count != 0;) {
@@ -205,25 +203,23 @@ volatile uint32_t* cword(SbConditionVariable* c) { return reinterpret_cast<volat
 void lock(volatile uint32_t* w) {
   uint32_t c = __sync_val_compare_and_swap(w, 0u, 1u);
   if (c == 0) return;
-  if (c != 2) c = __sync_lock_test_and_set(w, 2u);
+  if (c != 2) c = __atomic_exchange_n(w,2u,__ATOMIC_ACQUIRE);
   while (c != 0) {
     futex_wait(w, 2u, -1);
-    c = __sync_lock_test_and_set(w, 2u);
+    c = __atomic_exchange_n(w,2u,__ATOMIC_ACQUIRE);
   }
 }
 // Re-acquire after a condition wait: always mark contended so a sleeping
 // waiter cannot be missed.
 void lock_contended(volatile uint32_t* w) {
-  uint32_t c = __sync_lock_test_and_set(w, 2u);
+  uint32_t c = __atomic_exchange_n(w,2u,__ATOMIC_ACQUIRE);
   while (c != 0) {
     futex_wait(w, 2u, -1);
-    c = __sync_lock_test_and_set(w, 2u);
+    c = __atomic_exchange_n(w,2u,__ATOMIC_ACQUIRE);
   }
 }
 void unlock(volatile uint32_t* w) {
-  if (__sync_fetch_and_sub(w, 1u) != 1u) {
-    *w = 0;
-    __sync_synchronize();
+  if (__atomic_exchange_n(w,0u,__ATOMIC_RELEASE) == 2u) {
     futex_wake(w, 1);
   }
 }
@@ -250,7 +246,7 @@ SbMutexResult SbMutexAcquireTry(SbMutex* mutex) {
   return __sync_bool_compare_and_swap(mword(mutex), 0u, 1u) ? kSbMutexAcquired : kSbMutexBusy;
 }
 bool SbMutexRelease(SbMutex* mutex) {
-  if (!mutex || *mword(mutex) == 0) return false;
+  if (!mutex || __atomic_load_n(mword(mutex),__ATOMIC_RELAXED) == 0) return false;
   unlock(mword(mutex));
   return true;
 }
@@ -269,7 +265,7 @@ bool SbConditionVariableDestroy(SbConditionVariable* condition) {
 SbConditionVariableResult SbConditionVariableWait(SbConditionVariable* condition,
                                                   SbMutex* mutex) {
   if (!condition || !mutex) return kSbConditionVariableFailed;
-  uint32_t seq = *cword(condition);
+  uint32_t seq = __atomic_load_n(cword(condition),__ATOMIC_ACQUIRE);
   unlock(mword(mutex));
   futex_wait(cword(condition), seq, -1);
   lock_contended(mword(mutex));
@@ -281,12 +277,12 @@ SbConditionVariableResult SbConditionVariableWaitTimed(SbConditionVariable* cond
   if (microseconds <= 0) return kSbConditionVariableTimedOut;
   if (microseconds > 0x7fffffffLL) return SbConditionVariableWait(condition, mutex);
   uint64_t start = sceKernelGetSystemTimeWide();
-  uint32_t seq = *cword(condition);
+  uint32_t seq = __atomic_load_n(cword(condition),__ATOMIC_ACQUIRE);
   unlock(mword(mutex));
   bool woke = futex_wait(cword(condition), seq, microseconds);
   lock_contended(mword(mutex));
-  if (!woke && *cword(condition) == seq) return kSbConditionVariableTimedOut;
-  if (*cword(condition) == seq &&
+  if (!woke && __atomic_load_n(cword(condition),__ATOMIC_ACQUIRE) == seq) return kSbConditionVariableTimedOut;
+  if (__atomic_load_n(cword(condition),__ATOMIC_ACQUIRE) == seq &&
       (int64_t)(sceKernelGetSystemTimeWide() - start) >= microseconds)
     return kSbConditionVariableTimedOut;
   return kSbConditionVariableSignaled;

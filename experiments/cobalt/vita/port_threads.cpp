@@ -49,6 +49,7 @@ int vita_priority(SbThreadPriority p){
 // background threads). The process main thread and audio threads keep all
 // cores. "affinity=0" restores all cores for everyone (for comparison).
 extern "C" int ytv_cfg_affinity();
+extern "C" int ytv_cfg_cpu_cores();
 extern "C" int ytv_vita_cpu_mask();
 int ytv_thread_default_mask(){
   int all=ytv_vita_cpu_mask();
@@ -80,7 +81,7 @@ void init_name_key(){
   name_ready=pthread_key_create(&name_key,free_name)==0;
 }
 // DIAGNOSTIC thread registry for the per-thread CPU report.
-struct ThreadSlot { SceUID uid; char name[24]; uint64_t last; };
+struct ThreadSlot { SceUID uid; char name[24]; uint64_t last; unsigned ready; };
 ThreadSlot g_slots[96];
 volatile int g_slot_count=0;
 void register_thread(const char* name){
@@ -89,6 +90,7 @@ void register_thread(const char* name){
   g_slots[i].uid=sceKernelGetThreadId();
   snprintf(g_slots[i].name,sizeof(g_slots[i].name),"%s",name&&*name?name:"?");
   g_slots[i].last=0;
+  __atomic_store_n(&g_slots[i].ready,1u,__ATOMIC_RELEASE);
 }
 void* run_thread(void *arg) {
   ThreadStart state=*(ThreadStart*)arg;
@@ -134,7 +136,7 @@ void probe_cpu_mask(){
   SbLogRaw(line3);
 #else
   const int four=SCE_KERNEL_CPU_MASK_USER_ALL|SCE_KERNEL_CPU_MASK_SYSTEM;
-  if(sceKernelChangeThreadCpuAffinityMask(0,four)>=0){
+  if(ytv_cfg_cpu_cores()==4 && sceKernelChangeThreadCpuAffinityMask(0,four)>=0){
     g_cpu_mask=four;
     g_cpu_count=4;
   }else{
@@ -152,8 +154,10 @@ extern "C" void ytv_thread_cpu_report(char* out,int n,const char* main_name){
   static bool main_done=false;
   if(!main_done&&main_name){main_done=true;register_thread(main_name);}
   struct Row{int i;uint64_t d;} rows[96]; int count=0;
-  int total=g_slot_count<96?g_slot_count:96;
+  int registered=__atomic_load_n(&g_slot_count,__ATOMIC_ACQUIRE);
+  int total=registered<96?registered:96;
   for(int i=0;i<total;i++){
+    if(!__atomic_load_n(&g_slots[i].ready,__ATOMIC_ACQUIRE))continue;
     SceKernelThreadInfo info; memset(&info,0,sizeof(info)); info.size=sizeof(info);
     if(sceKernelGetThreadInfo(g_slots[i].uid,&info)<0)continue;
     uint64_t now=(uint64_t)info.runClocks;

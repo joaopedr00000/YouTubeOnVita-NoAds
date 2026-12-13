@@ -22,8 +22,25 @@ constexpr char kLogPath[] = "ux0:data/youtubevita-noads-v2/starboard15.log";
 constexpr int64_t kEpoch1601To1970Us = 11644473600000000LL;
 pthread_once_t g_log_dir_once=PTHREAD_ONCE_INIT;
 bool g_verbose=false;
+// Fixed-size VM journal. No heap allocation or disk I/O under the VM map lock.
+constexpr unsigned kVmTraceSlots=128;
+constexpr unsigned kVmTraceBytes=320;
+char g_vm_trace[kVmTraceSlots][kVmTraceBytes]={};
+char g_vm_snapshot[kVmTraceSlots][kVmTraceBytes]={};
+unsigned g_vm_head=0,g_vm_count=0,g_vm_seq=0,g_vm_slot=0;
+uint64_t g_vm_last_flush=0;
+bool g_vm_flushing=false;
+pthread_mutex_t g_vm_trace_lock=PTHREAD_MUTEX_INITIALIZER;
+const char* const kVmPaths[]={"ux0:data/youtubevita-noads-v2/vm_trace_a.log","ux0:data/youtubevita-noads-v2/vm_trace_b.log"};
 void create_log_dir_once(){
   sceIoMkdir(kLogDir,0777);
+  for(unsigned i=0;i<2;i++) {
+    SceIoStat previous;
+    if(sceIoGetstat(kVmPaths[i],&previous)>=0){
+      char dst[128];snprintf(dst,sizeof(dst),"%s.prev",kVmPaths[i]);
+      sceIoRemove(dst);sceIoRename(kVmPaths[i],dst);
+    }
+  }
   // Diagnostic YTV_* lines cost an open/write/close on the memory card each;
   // write them only when ux0:data/youtubevita-noads-v2/verbose.txt exists.
   SceIoStat st;
@@ -65,6 +82,40 @@ void SbLogRaw(const char* message) {
     sceIoWrite(fd, message, static_cast<unsigned int>(strlen(message)));
     sceIoClose(fd);
   }
+}
+
+void ytv_vm_trace_record(const char* message) {
+  if(!message)return;
+  pthread_once(&g_log_dir_once,create_log_dir_once);
+  const uint64_t now=sceKernelGetSystemTimeWide();
+  pthread_mutex_lock(&g_vm_trace_lock);
+  snprintf(g_vm_trace[g_vm_head],kVmTraceBytes,"seq=%u t=%llu tid=%08x %s",
+           ++g_vm_seq,(unsigned long long)now,(unsigned)sceKernelGetThreadId(),message);
+  g_vm_head=(g_vm_head+1)%kVmTraceSlots;
+  if(g_vm_count<kVmTraceSlots)++g_vm_count;
+  if(g_vm_flushing || (g_vm_last_flush && now-g_vm_last_flush<2000000)){
+    pthread_mutex_unlock(&g_vm_trace_lock);return;
+  }
+  g_vm_flushing=true;
+  g_vm_last_flush=now;
+  const unsigned count=g_vm_count;
+  const unsigned slot=g_vm_slot;
+  for(unsigned i=0;i<count;i++)
+    memcpy(g_vm_snapshot[i],g_vm_trace[(g_vm_head+kVmTraceSlots-count+i)%kVmTraceSlots],kVmTraceBytes);
+  pthread_mutex_unlock(&g_vm_trace_lock);
+  int fd=sceIoOpen(kVmPaths[slot],SCE_O_CREAT|SCE_O_WRONLY|SCE_O_TRUNC,0600);
+  bool ok=fd>=0;
+  if(ok){
+    for(unsigned i=0;i<count&&ok;i++){
+      const char* pos=g_vm_snapshot[i];unsigned left=strlen(pos);
+      while(left){int n=sceIoWrite(fd,pos,left);if(n<=0||(unsigned)n>left){ok=false;break;}pos+=n;left-=n;}
+    }
+    if(sceIoClose(fd)<0)ok=false;
+  }
+  pthread_mutex_lock(&g_vm_trace_lock);
+  if(ok)g_vm_slot^=1;
+  g_vm_flushing=false;
+  pthread_mutex_unlock(&g_vm_trace_lock);
 }
 
 void SbLog(SbLogPriority priority, const char* message) {
