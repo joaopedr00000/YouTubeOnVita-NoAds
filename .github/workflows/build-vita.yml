@@ -31,6 +31,8 @@ jobs:
           node tools/test_vm_data_mappings.cjs
           g++ -std=c++17 -Wall -Wextra -Werror -pthread -I tools/tests/vm_stubs tools/tests/test_vm_page_protection.cpp -o /tmp/ytv-vm-policy-test
           /tmp/ytv-vm-policy-test
+          g++ -std=c++17 -O2 -pthread -I tools/tests/sync_stubs -I tools/tests/vm_stubs tools/tests/test_sync_stress.cpp -o /tmp/ytv-sync-test
+          timeout 45 /tmp/ytv-sync-test
           node tools/test_sponsorblock_threading.cjs
           node tools/test_fork_data_isolation.cjs
           node tools/test_modifications_menu.cjs

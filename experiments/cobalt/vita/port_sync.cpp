@@ -161,8 +161,9 @@ bool futex_wait(volatile uint32_t* word, uint32_t expected, int64_t timeout_us) 
     SceUInt t = timeout_us > 0x7fffffffLL ? 0x7fffffffu : (SceUInt)timeout_us;
     r = sceKernelWaitSema(sema, 1, &t);
   }
-  if (r >= 0) return true;  // woken (the waker already unlinked us)
-  // Timed out (or failed): unlink ourselves unless a waker got there first.
+  // Even a successful kernel wait can consume an unexpected old signal.
+  // Always remove our stack waiter under its bucket lock before returning.
+  // Otherwise a later wake could dereference a dead stack frame.
   sceKernelLockLwMutex(&b.lock, 1, nullptr);
   bool woken = w.woken != 0;
   if (!woken) {
@@ -170,10 +171,14 @@ bool futex_wait(volatile uint32_t* word, uint32_t expected, int64_t timeout_us) 
       if (*it == &w) { *it = w.next; break; }
   }
   sceKernelUnlockLwMutex(&b.lock, 1);
-  if (woken) {  // its signal is (or is about to be) posted: consume it
-    sceKernelWaitSema(sema, 1, nullptr);
+  if (woken) {
+    // The waker holds the bucket lock through signal, so after reacquiring
+    // that lock the signal has already been attempted. Never block forever
+    // draining it after timeout/error.
+    if(r<0) sceKernelPollSema(sema,1);
     return true;
   }
+  if(r>=0) { sync_error("unexpected_sema_signal", r); return true; }
   if (r != (int)SCE_KERNEL_ERROR_WAIT_TIMEOUT) sync_error("wait_sema", r);
   return false;
 }
@@ -188,7 +193,8 @@ void futex_wake(volatile uint32_t* word, int count) {
     if (w->address == word) {
       *it = w->next;
       w->woken = 1;
-      sceKernelSignalSema(w->sema, 1);
+      int signal_result=sceKernelSignalSema(w->sema, 1);
+      if(signal_result<0)sync_error("signal_sema",signal_result);
       if (count > 0) count--;
     } else {
       it = &w->next;

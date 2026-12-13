@@ -29,8 +29,10 @@ jobs:
           git clone --depth 1 --branch 25.lts.50 --single-branch https://github.com/youtube/cobalt.git cobalt-src
           test "$(git -C cobalt-src rev-parse HEAD)" = 762d9bfda894dd22cc5d47200f9994c3027514eb
           python3 tools/prepare_cobalt_adblock.py cobalt-src
+          python3 tools/experiments/patch_v8_atomic_gc.py cobalt-src
+          python3 tools/experiments/patch_v8_atomic_gc.py --self-test
           git -C cobalt-src diff --check
-          git -C cobalt-src diff -- cobalt/browser/web_module.cc > "$RUNNER_TEMP/preload.patch"
+          git -C cobalt-src diff -- cobalt/browser/web_module.cc cobalt/script/v8c/isolate_fellowship.cc > "$RUNNER_TEMP/preload.patch"
       - name: Build official ARM hard-float toolchain containers
         working-directory: cobalt-src
         run: |
@@ -66,6 +68,8 @@ jobs:
           readelf -lW "$runtime" > cobalt-artifacts/elf-segments.txt
           readelf --dyn-syms --wide "$runtime" > cobalt-artifacts/elf-symbols.txt
           grep -q 'SbEventHandle' cobalt-artifacts/elf-symbols.txt
+          grep -aq -- '--single-threaded-gc' "$runtime"
+          grep -aq -- '--noincremental_marking' "$runtime"
           readelf -rW "$runtime" > cobalt-artifacts/elf-relocations.txt
           cp "$runtime" cobalt-artifacts/libcobalt.so
           # Match the source-built content with the source-built runtime.

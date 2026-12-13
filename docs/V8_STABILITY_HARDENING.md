@@ -6,3 +6,5 @@ Changes: acquire/release publication of parking lot and semaphore initialization
 Test same video switch sequence for 60 minutes on 3 cores jit=1; repeat with cpu_cores=4 then jit=0 independently. Record runtime hash, log CONFIG, crash dumps privately, vm_trace_a/b.log and .prev. Restore desired settings. Do not claim crash fixed until hardware tests repeat successfully.
 
 References: ARMv7-A Architecture Reference Manual MMU faults; V8 flag definitions in pinned Cobalt revision 762d9bfda894dd22cc5d47200f9994c3027514eb; V8 concurrent marking https://v8.dev/blog/concurrent-marking ; GCC atomic builtins https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html.
+
+Follow-up: all semaphore wait exits remove their stack waiter under the bucket lock; no unbounded drain on timeout/wake race. Source-build workflow reapplies both GC flags and checks the ELF. Host stress tests execute the real synchronization port with mocked Vita kernel calls (160,000 critical sections, stale signal, timeout, condition wake).
