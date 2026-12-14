@@ -1,0 +1,52 @@
+name: Publish v0.0.5-beta.1 tested VPKs
+on:
+  push:
+    branches: ['release/v0.0.5-beta.1']
+    paths: ['.github/workflows/publish-v005-beta1.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-v005-beta1
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download unchanged successful build
+        uses: actions/download-artifact@v4
+        with:
+          name: YouTubeOnVita-experimental-cobalt-VPKs
+          run-id: 49083322516
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify and stage original VPKs
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          python3 - <<'PY'
+          import pathlib,zipfile,hashlib,shutil,struct
+          expected='2b99fac8439e291e91346dee0f92cd48b6a3e579279dd67be5557c663beff3bf'
+          for variant,title in [('Full','YTNS00003'),('Lite','YTNS00004')]:
+              src=pathlib.Path('packages')/f'YouTube-{variant}.vpk'
+              with zipfile.ZipFile(src) as z:
+                  assert z.testzip() is None
+                  assert hashlib.sha256(z.read('libcobalt.so')).hexdigest()==expected
+                  sfo=z.read('sce_sys/param.sfo')
+                  assert title.encode() in sfo
+                  assert b'00.05' in sfo
+                  assert len(z.read('eboot.bin'))>100000
+              dst=pathlib.Path('release')/f'YouTube-{variant}-v0.0.5-beta.1.vpk'
+              shutil.copyfile(src,dst)
+              assert hashlib.sha256(src.read_bytes()).digest()==hashlib.sha256(dst.read_bytes()).digest()
+              print('Verified unchanged:',dst)
+          PY
+          (cd release && sha256sum *.vpk > SHA256SUMS.txt)
+      - name: Publish public prerelease, tagged to tested source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create 'v0.0.5-beta.1' release/* --repo "$GITHUB_REPOSITORY" --target '32dc9d097be3fe324cbe7035f27d5653115ce464' --prerelease --title 'YouTubeOnVita-NoAds v0.0.5-beta.1 — Stability Update (BETA) 🇧🇷' --notes-file RELEASE_NOTES_v0.0.5-beta.1.md
+          gh release view 'v0.0.5-beta.1' --repo "$GITHUB_REPOSITORY" --json url,isPrerelease,isDraft,assets
