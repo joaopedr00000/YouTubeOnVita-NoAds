@@ -123,7 +123,7 @@ void SbLog(SbLogPriority priority, const char* message) {
   SbLogRaw(message);
 }
 
-// ---- large allocations outside the newlib heap (YouTube Lite) -------------
+// ---- large allocations outside the newlib heap ----------------------------
 // The Lite build has a 64 MiB newlib heap. Media segments (hundreds of KiB to
 // a few MiB each, SbMemoryAllocate) fragmented it: opening a live stream on
 // hardware (v0.48) failed 1-2 MiB allocations with only ~41 MiB in use, and
@@ -133,13 +133,17 @@ void SbLog(SbLogPriority priority, const char* message) {
 extern "C" bool ytv_lowmem() __attribute__((weak));
 namespace {
 constexpr size_t kLargeAlloc = 256 * 1024;
+// Full hit a NULL memcpy growing a 64 KiB string to 131200 bytes. Keep
+// normal small allocations on newlib, but rescue segment-sized requests
+// even when they are below Lite's proactive allocation threshold.
+constexpr size_t kRescueMin = 16 * 1024;
 constexpr size_t kLargeHeader = 64;
+constexpr size_t kPageMask = 4095;
+constexpr size_t kMaxRequest = UINT32_MAX - kLargeHeader - kPageMask;
 constexpr uint32_t kLargeMagic = 0x59544C42;  // "YTLB"
 struct LargeHeader { uint32_t magic; SceUID uid; uint32_t size; uint32_t block; };
-uintptr_t g_heap_lo = 0, g_heap_hi = 0;
 // Registry of live large blocks (open addressing on the returned pointer):
-// a pointer is only treated as a large block if it is registered here, so a
-// wrong heap range can never send a newlib pointer to large_free().
+// only registered pointers may be passed to large_header().
 constexpr int kLargeSlots = 2048;
 void* volatile g_large_slots[kLargeSlots];
 pthread_mutex_t g_large_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -173,54 +177,15 @@ bool registry_take(void* p, bool remove) {
   pthread_mutex_unlock(&g_large_lock);
   return false;
 }
-pthread_once_t g_heap_once = PTHREAD_ONCE_INIT;
-// g_large_on: the heap range is known, so large blocks can be told apart.
-// g_large_first: Lite sends every large block to its own memblock. Full
-// (v0.65) only does so when the newlib heap cannot satisfy the request:
-// switching 720p -> 480p -> 720p on hardware failed a 2.1 MiB allocation with
-// 57 MiB of the 112 MiB heap in use (fragmentation) and Cobalt copied into
-// the NULL it got back (logs-psv\v064, pc=cobalt+0x1729e88 in memcpy), while
-// ~80 MiB of user memory outside the heap was free.
-bool g_large_on = false;
-bool g_large_first = false;
 volatile int g_large_rescues = 0;
-void heap_range_once() {
-  g_large_first = ytv_lowmem && ytv_lowmem();
-  g_large_on = true;
-  void* probe = malloc(16);
-  SceKernelMemBlockInfo info;
-  memset(&info, 0, sizeof(info));
-  info.size = sizeof(info);
-  if (probe && sceKernelGetMemBlockInfoByAddr(probe, &info) >= 0 && info.mappedBase) {
-    g_heap_lo = (uintptr_t)info.mappedBase;
-    g_heap_hi = g_heap_lo + info.mappedSize;
-  } else {
-    g_large_on = false;  // unknown heap range: never route frees elsewhere
-  }
-  free(probe);
-  char line[120];
-  snprintf(line, sizeof(line), "YTV_LIFECYCLE_LARGE_ALLOC on=%d first=%d heap=%p-%p\n",
-           g_large_on ? 1 : 0, g_large_first ? 1 : 0, (void*)g_heap_lo, (void*)g_heap_hi);
-  SbLogRaw(line);
-}
-// Large blocks go to their own memblock before trying the heap (Lite).
-inline bool large_enabled() {
-  pthread_once(&g_heap_once, heap_range_once);
-  return g_large_on && g_large_first;
-}
-// Large blocks may use their own memblock when the heap failed (both builds).
-inline bool large_fallback() {
-  pthread_once(&g_heap_once, heap_range_once);
-  return g_large_on;
-}
-// A pointer outside the newlib heap was returned by large_alloc().
+// Memblocks are page aligned. Filter by offset before checking ownership;
+// this also works if even a tiny heap probe would fail during rescue.
 inline bool is_large(void* p) {
-  uintptr_t a = (uintptr_t)p;
-  if (!p || !g_large_on || (a >= g_heap_lo && a < g_heap_hi)) return false;
-  return registry_take(p, false);
+  return ((uintptr_t)p & kPageMask) == kLargeHeader && registry_take(p, false);
 }
 void* large_alloc(size_t size) {
-  uint32_t block = (uint32_t)((size + kLargeHeader + 0xFFF) & ~(size_t)0xFFF);
+  if (size > kMaxRequest) return nullptr;
+  uint32_t block = (uint32_t)((size + kLargeHeader + kPageMask) & ~kPageMask);
   SceUID uid = sceKernelAllocMemBlock("YTLargeAlloc", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, block, nullptr);
   if (uid < 0) return nullptr;
   void* base = nullptr;
@@ -265,11 +230,12 @@ void large_free(void* p) {
 }  // namespace
 
 void* SbMemoryAllocateUnchecked(size_t size) {
-  if (size >= kLargeAlloc && large_enabled()) {
+  if (size > kMaxRequest) return nullptr;
+  if (size >= kLargeAlloc && ytv_lowmem && ytv_lowmem()) {
     if (void* p = large_alloc(size)) return p;
   }
   void* p = malloc(size);
-  if (!p && size >= kLargeAlloc && large_fallback()) p = large_rescue(size, "allocate");
+  if (!p && size >= kRescueMin) p = large_rescue(size, "allocate");
   return p;
 }
 void SbMemoryFree(void* memory) {
@@ -277,22 +243,30 @@ void SbMemoryFree(void* memory) {
   free(memory);
 }
 void* SbMemoryReallocateUnchecked(void* memory, size_t size) {
+  if (size > kMaxRequest) return nullptr;
   if (!memory) return SbMemoryAllocateUnchecked(size);
   if (!size) { SbMemoryFree(memory); return nullptr; }
   if (is_large(memory)) {
     LargeHeader* h = large_header(memory);
-    size_t old = h ? h->size : 0;
-    if (h && size <= h->block - kLargeHeader && size >= kLargeAlloc) {
-      h->size = (uint32_t)size;  // still fits its memblock
+    if (!h) return nullptr;
+    size_t old = h->size;
+    size_t capacity = h->block - kLargeHeader;
+    if (size <= capacity && capacity - size <= kPageMask) {
+      h->size = (uint32_t)size;  // same page count
       return memory;
     }
+    // Release excess pages on shrink. If moving fails, keep the old block.
     void* n = SbMemoryAllocateUnchecked(size);
+    if (!n && size <= capacity) {
+      h->size = (uint32_t)size;
+      return memory;
+    }
     if (!n) return nullptr;
     memcpy(n, memory, old < size ? old : size);
     large_free(memory);
     return n;
   }
-  if (size >= kLargeAlloc && large_enabled()) {
+  if (size >= kLargeAlloc && ytv_lowmem && ytv_lowmem()) {
     if (void* n = large_alloc(size)) {
       size_t old = malloc_usable_size(memory);
       memcpy(n, memory, old < size ? old : size);
@@ -301,7 +275,7 @@ void* SbMemoryReallocateUnchecked(void* memory, size_t size) {
     }
   }
   void* r = realloc(memory, size);
-  if (!r && size >= kLargeAlloc && large_fallback()) {
+  if (!r && size >= kRescueMin) {
     // realloc failed and left memory untouched: move it to a memblock.
     if (void* n = large_rescue(size, "reallocate")) {
       size_t old = malloc_usable_size(memory);
@@ -313,12 +287,13 @@ void* SbMemoryReallocateUnchecked(void* memory, size_t size) {
   return r;
 }
 void* SbMemoryAllocateAlignedUnchecked(size_t alignment, size_t size) {
+  if (size > kMaxRequest) return nullptr;
   // Large blocks are 64-byte aligned (memblock base + 64-byte header).
-  if (size >= kLargeAlloc && alignment <= kLargeHeader && large_enabled()) {
+  if (size >= kLargeAlloc && alignment <= kLargeHeader && ytv_lowmem && ytv_lowmem()) {
     if (void* p = large_alloc(size)) return p;
   }
   void* p = memalign(alignment, size);
-  if (!p && size >= kLargeAlloc && alignment <= kLargeHeader && large_fallback())
+  if (!p && size >= kRescueMin && alignment <= kLargeHeader)
     p = large_rescue(size, "allocate_aligned");
   return p;
 }

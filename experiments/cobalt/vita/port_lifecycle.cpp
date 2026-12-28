@@ -9,12 +9,15 @@
 #include "starboard/thread.h"
 #include "starboard/decode_target.h"
 #include "starboard/ui_navigation.h"
+#include "heap_pressure.h"
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 #include <pthread.h>
 #include <cstdint>
 #include <cstdio>
 
+extern "C" bool ytv_lowmem();
 namespace {
 pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 SbEventHandleCallback handler=nullptr;
@@ -38,6 +41,25 @@ void send_event(SbEventType type,void* data){
   event.timestamp=static_cast<int64_t>(sceKernelGetSystemTimeWide());
   event.data=data;
   callback(&event);
+}
+
+// Cobalt handles LowMemory by purging caches and collecting JavaScript
+// garbage on its web thread. Never call it from malloc, a decoder or a lock.
+bool dispatch_memory_pressure(){
+  static ytv::MemoryPressure pressure;
+  const uint64_t now=sceKernelGetSystemTimeWide();
+  if(now<pressure.next_sample)return false;
+  pressure.next_sample=now+1000000ULL;
+  SceKernelFreeMemorySizeInfo info={};
+  info.size=sizeof(info);
+  const unsigned user=sceKernelGetFreeMemorySize(&info)>=0?info.size_user:UINT32_MAX;
+  const unsigned heap=ytv::heap_free_bytes();
+  if(!pressure.should_notify(now,heap,user,ytv_lowmem()))return false;
+  char line[112];
+  snprintf(line,sizeof(line),"YTV_LIFECYCLE_LOW_MEMORY heap_free=%u user_free=%u\n",heap,user);
+  SbLogRaw(line);
+  send_event(kSbEventTypeLowMemory,nullptr);
+  return true;
 }
 }
 
@@ -96,8 +118,10 @@ int ytv_vita_lifecycle_pump(int max_events){
   if(max_events<=0 || max_events>8)return 0;
   pthread_mutex_lock(&mutex);
   bool allowed=handler!=nullptr && pthread_equal(owner,pthread_self());
+  bool running=current==1 && target==1;
   pthread_mutex_unlock(&mutex);
   if(!allowed)return -1;
+  if(running && dispatch_memory_pressure())return 1;
   int calls=0;
   while(calls<max_events){
     pthread_mutex_lock(&mutex);

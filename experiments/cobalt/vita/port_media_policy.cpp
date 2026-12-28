@@ -1,4 +1,4 @@
-#include <malloc.h>
+#include "heap_pressure.h"
 /*
  * Starboard 15 media resource budgets for PSVita, before player integration.
  * Bounded allocations for 960x544 hardware and 256 MiB browser memory budget.
@@ -20,7 +20,6 @@ extern "C" bool ytv_player_can_decode_portrait();
 extern "C" void ytv_media_reject_video_size(int width,int height);
 extern "C" bool ytv_lowmem();      // port_system.cpp (YouTube Lite)
 extern "C" bool ytv_lowmem_720();  // port_player.cpp (Lite: 720p unless its crash guard tripped)
-extern "C" unsigned int _newlib_heap_size_user __attribute__((weak));
 namespace {
 constexpr int kMiB=1024*1024;
 constexpr int kAudioBuffer=2*kMiB;
@@ -204,47 +203,27 @@ bool SbMediaGetAudioConfiguration(int index,SbMediaAudioConfiguration* output){
 int SbMediaGetBufferAlignment(){return 64;}
 int SbMediaGetBufferAllocationUnit(){return 0;}
 int SbMediaGetAudioBufferBudget(){return kAudioBuffer;}
-int64_t SbMediaGetBufferGarbageCollectionDurationThreshold(){
-  // Already-played media is released after 30 s (was 90 s): memory goes back
-  // to navigation/thumbnails sooner, short rewinds still need no refetch.
-  return 30000000LL;
-}
 int SbMediaGetInitialBufferCapacity(){return 0;}
-// Adaptive video buffer budget. Media buffers come from the newlib heap
-// (SbMemoryAllocate). The base follows the resolution; on top of it the
-// player may use up to 2x the base more, but only from heap that is free at
-// the moment Cobalt asks, always leaving kHeapReserve free for navigation,
-// thumbnail decoding and previews. Buffers are allocated on demand and freed
-// as they are consumed or garbage-collected, so the extra memory goes back
-// when it is not needed.
+// SourceBufferStream keeps the highest budget it has seen across config
+// changes. Lending it spare heap at startup let 720p keep a 60 MiB limit
+// even during seeks, when network responses and old ranges coexist.
 constexpr int kHeapReserve=40*kMiB;
-constexpr int kMaxVideoBudget=64*kMiB;
-static int base_budget(int height){
+static int video_budget(int height){
+  if(ytv_lowmem())return height>480?14*kMiB:kVideoBuffer;
   if(height>720)return 30*kMiB;   // 1080p
   if(height>480)return 20*kMiB;   // 720p
   return kVideoBuffer;            // <= 480p
 }
-static int heap_free_bytes(){
-  // _newlib_heap_size_user is defined by the app (weak: absent in tests).
-  int total=&_newlib_heap_size_user?(int)_newlib_heap_size_user:64*kMiB;
-  struct mallinfo mi=mallinfo();
-  int used=(int)mi.uordblks;
-  return total>used?total-used:0;
-}
-static int video_budget(int height){
-  int base=base_budget(height);
-  // YouTube Lite: fixed, smaller buffers (~30 s of 720p60) and no extra.
-  if(ytv_lowmem())return height>480?14*kMiB:kVideoBuffer;
-  int spare=heap_free_bytes()-kHeapReserve;
-  int extra=spare>0?spare:0;
-  if(extra>2*base)extra=2*base;
-  int budget=base+extra;
-  return budget>kMaxVideoBudget?kMaxVideoBudget:budget;
+int64_t SbMediaGetBufferGarbageCollectionDurationThreshold(){
+  // Cobalt re-reads this threshold during eviction and counts all ranges.
+  // Shorten retention only under pressure; keep the usual rewind window otherwise.
+  if(!ytv_lowmem() && ytv::heap_free_bytes()<kHeapReserve)return 15000000LL;
+  return 30000000LL;
 }
 int SbMediaGetMaxBufferCapacity(SbMediaVideoCodec codec,
                                int width,int height,int bpp){
   (void)codec;(void)width;(void)bpp;
-  return base_budget(height)*3+8*kMiB;  // >= any adaptive budget
+  return video_budget(height)+8*kMiB;  // include audio and allocation overhead
 }
 int SbMediaGetBufferPadding(){return 0;}
 bool SbMediaIsBufferPoolAllocateOnDemand(){return true;}
