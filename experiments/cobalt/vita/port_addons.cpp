@@ -45,6 +45,7 @@
 #include "addon_font.h"
 #include "addon_font_bold.h"
 #include "port_download_entries.h"
+#include "playback_gain.h"
 
 extern "C" void ytv_vita_lifecycle_send(SbEventType type, void* data);
 extern "C" SbWindow ytv_vita_current_window();
@@ -80,6 +81,7 @@ extern "C" { volatile int g_ytv_video_vertical_mode = 0; }
 // v0.64 inverted screen (whole interface turned 180 degrees). Settings page.
 extern "C" { volatile int g_ytv_screen_flip = 0; }
 extern "C" { volatile int g_ytv_media_volume_pct=100; }
+extern "C" { volatile int g_ytv_volume_boost_pct=0; }
 extern "C" bool SbSystemNetworkIsDisconnected();
 extern "C" int ytv_network_platform_error_pending();
 extern "C" unsigned ytv_network_platform_error_generation();
@@ -456,7 +458,7 @@ int page_count() {
   if (g_page == kPageDownload) return 5;
   if (g_page == kPageDownloads) return download_visible()+2;
   if (g_page == kPageSettings) return 8;
-  if (g_page == kPageTweaks) return 3;
+  if (g_page == kPageTweaks) return 4;
   if (g_page == kPageDisplay) return 6;
   return 6;
 }
@@ -542,7 +544,8 @@ const char* item_text(int i) {
     return labels[i];
   }
   if (g_page == kPageTweaks) {
-    const char* labels[] = {T("AdBlock (partial)", "AdBlock (parcial)"), "SponsorBlock", T("Back", "Voltar")};
+    const char* labels[] = {T("AdBlock (partial)", "AdBlock (parcial)"), "SponsorBlock",
+                            T("Volume boost", "Ganho de volume"), T("Back", "Voltar")};
     return labels[i];
   }
   if (g_page == kPageDisplay) {
@@ -601,7 +604,11 @@ void icon_item(const Canvas& c, int i, float x, float y, uint32_t col, uint32_t 
       default: icon_close(c,x,y,col); break;
     }
   } else if (g_page == kPageTweaks) {
-    if(i<2) icon_lock(c,x,y,col,bg); else icon_close(c,x,y,col);
+    if(i<2) icon_lock(c,x,y,col,bg);
+    else if(i==2) {
+      for(int bar=0;bar<4;++bar)
+        line(c,x-9+bar*6,y+8,x-9+bar*6,y+4-bar*5,3,col);
+    } else icon_close(c,x,y,col);
   } else if (g_page == kPageDisplay) {
     switch(i) {
       case 0: icon_screen_off(c,x,y,col,bg); break;
@@ -681,6 +688,12 @@ const char* item_value(int i, const char* timer, char* scratch, size_t capacity)
   if (g_page == kPageTweaks) {
     if(i==0) return __atomic_load_n(&g_ytv_adblock_enabled,__ATOMIC_RELAXED) ? T("On","Ligado") : T("Off","Desligado");
     if(i==1) return __atomic_load_n(&g_ytv_sponsorblock_mode,__ATOMIC_RELAXED) ? T("On","Ligado") : T("Off","Desligado");
+    if(i==2) {
+      const int boost=__atomic_load_n(&g_ytv_volume_boost_pct,__ATOMIC_RELAXED);
+      if(!boost)return T("Off","Desligado");
+      snprintf(scratch,capacity,"+%d%%",boost);
+      return scratch;
+    }
   }
   if (g_page == kPageDisplay) {
     switch(i) {
@@ -1112,7 +1125,7 @@ void save_cfg() {
   if (fd<0) return;
   char buf[384];
   const int n=snprintf(buf,sizeof(buf),
-      "lr=%d\nadblock=%d\nquality=%s\naudio_only=%d\nlanguage=%d\nfhd=%d\ndim=%d\nperf=%d\nclock=%d\nui_sound=%d\nui_volume=%d\nvideo_filter=%s\nvideo_aspect=%d\nmedia_volume=%d\nvideo_vertical=%d\nscreen_flip=%d\nsponsorblock=%d\n",
+      "lr=%d\nadblock=%d\nquality=%s\naudio_only=%d\nlanguage=%d\nfhd=%d\ndim=%d\nperf=%d\nclock=%d\nui_sound=%d\nui_volume=%d\nvideo_filter=%s\nvideo_aspect=%d\nmedia_volume=%d\nvideo_vertical=%d\nscreen_flip=%d\nsponsorblock=%d\nvolume_boost=%d\n",
       g_lr_enabled?1:0,__atomic_load_n(&g_ytv_adblock_enabled,__ATOMIC_RELAXED),
       kQualityValues[g_quality_idx],g_audio_only?1:0,g_language_pref,
       g_fhd_cfg?1:0,g_dim_idx,g_perf_hud?1:0,g_clock_hud?1:0,g_ui_sound?1:0,g_ui_volume,
@@ -1121,7 +1134,8 @@ void save_cfg() {
        __atomic_load_n(&g_ytv_media_volume_pct,__ATOMIC_RELAXED),
        __atomic_load_n(&g_ytv_video_vertical_mode,__ATOMIC_RELAXED),
        __atomic_load_n(&g_ytv_screen_flip,__ATOMIC_RELAXED),
-       __atomic_load_n(&g_ytv_sponsorblock_mode,__ATOMIC_RELAXED));
+       __atomic_load_n(&g_ytv_sponsorblock_mode,__ATOMIC_RELAXED),
+       __atomic_load_n(&g_ytv_volume_boost_pct,__ATOMIC_RELAXED));
   if (n>0 && n<(int)sizeof(buf)) sceIoWrite(fd,buf,n);
   sceIoClose(fd);
 }
@@ -1133,6 +1147,11 @@ void load_cfg() {
   sceIoClose(fd);
   if (n<=0) return;
   if (strstr(buf,"lr=0")) g_lr_enabled=false;
+  if (const char* v=strstr(buf,"volume_boost=")) {
+    const int boost=atoi(v+sizeof("volume_boost=")-1);
+    if(boost>=0 && boost<=ytv::kMaxBoost && boost%ytv::kBoostStep==0)
+      __atomic_store_n(&g_ytv_volume_boost_pct,boost,__ATOMIC_RELAXED);
+  }
   if (const char* v=strstr(buf,"sponsorblock=")) {
     const int mode=atoi(v+13); if(mode>=0 && mode<=2)__atomic_store_n(&g_ytv_sponsorblock_mode,mode,__ATOMIC_RELAXED);
   }
@@ -1239,6 +1258,11 @@ void adjust_item(int delta) {
       __atomic_store_n(&g_ytv_sponsorblock_mode,on,__ATOMIC_RELAXED);
       save_cfg();
       log_line(on?"YTV_SPONSORBLOCK enabled\n":"YTV_SPONSORBLOCK disabled\n");
+    } else if(g_sel==2) {
+      const int current=__atomic_load_n(&g_ytv_volume_boost_pct,__ATOMIC_RELAXED);
+      const int next=ytv::limit_boost(current+delta*ytv::kBoostStep);
+      __atomic_store_n(&g_ytv_volume_boost_pct,next,__ATOMIC_RELAXED);
+      if(next!=current)save_cfg();
     }
   } else if (g_page==kPageDisplay) {
     char msg[64];
@@ -1409,7 +1433,10 @@ void activate(int item) {
       default: menu_back();break;
     }
   } else if (g_page==kPageTweaks) {
-    if (item<2) adjust_item(1); else menu_back();
+    if(item==2 && __atomic_load_n(&g_ytv_volume_boost_pct,__ATOMIC_RELAXED)==ytv::kMaxBoost)
+      adjust_item(-ytv::kMaxBoost/ytv::kBoostStep);
+    else if(item<3) adjust_item(1);
+    else menu_back();
   } else if (g_page==kPageDisplay) {
     if (item>=0 && item<=4) adjust_item(1);
     else menu_back();
@@ -1544,7 +1571,7 @@ bool ytv_addons_input(uint32_t previous, uint32_t current) {
     }
     if ((g_page==kPagePlayer && (g_sel==2 || g_sel==4 || g_sel==5 || g_sel==6 || g_sel==7)) ||
         (g_page==kPageSettings && (g_sel==0 || g_sel==1 || g_sel==2 || g_sel==4 || g_sel==5)) ||
-        (g_page==kPageTweaks && g_sel<2) ||
+        (g_page==kPageTweaks && g_sel<3) ||
         (g_page==kPageDisplay && g_sel<=4))
       {adjust_item(delta);ytv_ui_sound(1);}
   }
@@ -1574,7 +1601,8 @@ void ytv_addons_adjust_media(int volume_delta,int brightness_delta){
     if(volume<0)volume=0;
     if(volume>100)volume=100;
     __atomic_store_n(&g_ytv_media_volume_pct,volume,__ATOMIC_RELAXED);
-    snprintf(message,sizeof(message),g_pt?"Volume: %d%%":"Volume: %d%%",volume);
+    const int boost=__atomic_load_n(&g_ytv_volume_boost_pct,__ATOMIC_RELAXED);
+    snprintf(message,sizeof(message),"Volume: %d%%",(volume*(100+boost)+50)/100);
   }else if(brightness_delta){
     // The VitaSDK exposes no user-mode backlight setter. Reuse the existing
     // native overlay dimming, with non-wrapping steps (original -> 90% dim).
@@ -1634,7 +1662,7 @@ void ytv_addons_tap(float x, float y) {
                (i==0 || i==1 || i==2 || i==4 || i==5) &&
                px<kPanelW/3)
         adjust_item(-1);
-      else if (g_page==kPageTweaks && i<2 && px<kPanelW/3)
+      else if (g_page==kPageTweaks && i<3 && px<kPanelW/3)
         adjust_item(-1);
       else if (g_page==kPagePlayer && (i==4 || i==5 || i==6 || i==7) && px<kPanelW/3)
         adjust_item(-1);

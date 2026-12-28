@@ -74,6 +74,8 @@ extern "C" { extern volatile int g_ytv_video_bilinear_enabled; }
 extern "C" { extern volatile int g_ytv_video_aspect_mode; }
 extern "C" { extern volatile int g_ytv_video_vertical_mode; }  // 0 off, 1 cw, 2 ccw
 extern "C" { extern volatile int g_ytv_media_volume_pct; }
+extern "C" { extern volatile int g_ytv_volume_boost_pct; }
+#include "playback_gain.h"
 #include "port_video_crop.h"
 // Exported by SceVideodec but missing from the VitaSDK header.
 extern "C" int sceAvcdecDecodeFlush(SceAvcdecCtrl* decoder);
@@ -1199,6 +1201,22 @@ int audio_output_thread(SceSize, void* argp) {
                       SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
     }
   }
+  // Apply the same gain once, after either playback path fills the block.
+  auto output_block = [&](double player_volume) {
+    const auto gain = ytv::playback_gain(player_volume,
+        __atomic_load_n(&g_ytv_media_volume_pct, __ATOMIC_RELAXED),
+        __atomic_load_n(&g_ytv_volume_boost_pct, __ATOMIC_RELAXED), SCE_AUDIO_VOLUME_0DB);
+    if (gain.port != last_volume) {
+      int v[2] = {gain.port, gain.port};
+      sceAudioOutSetVolume(p->port,
+          (SceAudioOutChannelFlag)(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), v);
+      last_volume = gain.port;
+    }
+    ytv::boost_pcm(block, kAudioGrain * 2, gain.extra_q15);
+    sceAudioOutOutput(p->port, block);
+    g_ytv_audio_active_us = now_us();
+    if (rec >= 0) sceIoWrite(rec, block, sizeof(block));
+  };
   // Playback speed (WSOLA): used whenever rate != 1.
   WsolaStretcher* stretch = new WsolaStretcher();
   double stretch_rate = 1.0;
@@ -1234,14 +1252,8 @@ int audio_output_thread(SceSize, void* argp) {
         stretch->Push(tmp, chunk);
         pulled += chunk;
       }
-      int volume = (int)(p->volume * SCE_AUDIO_VOLUME_0DB * __atomic_load_n(&g_ytv_media_volume_pct,__ATOMIC_RELAXED)/100.0);
+      const double volume = p->volume;
       SbMutexRelease(&p->mutex);
-      if (volume != last_volume) {
-        int v[2] = {volume, volume};
-        sceAudioOutSetVolume(p->port,
-            (SceAudioOutChannelFlag)(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), v);
-        last_volume = volume;
-      }
       int c1 = stretch->Hop((float)rate, block);
       int c2 = c1 >= 0 ? stretch->Hop((float)rate, block + 2 * WsolaStretcher::kHop) : -1;
       if (c1 < 0 || c2 < 0) {
@@ -1250,9 +1262,7 @@ int audio_output_thread(SceSize, void* argp) {
         sceKernelDelayThread(4000);
         continue;
       }
-      sceAudioOutOutput(p->port, block);
-      g_ytv_audio_active_us = now_us();
-      if (rec >= 0) sceIoWrite(rec, block, sizeof(block));
+      output_block(volume);
       SbMutexAcquire(&p->mutex);
       if (!p->seek_pending && p->audio_epoch == stretch_epoch) {
         p->frames_played += (uint64_t)(c1 + c2);  // media frames consumed
@@ -1276,23 +1286,15 @@ int audio_output_thread(SceSize, void* argp) {
       p->ring_read = (p->ring_read + take) % kPcmRingFrames;
       p->ring_count -= take;
     }
-    int volume = (int)(p->volume * SCE_AUDIO_VOLUME_0DB * __atomic_load_n(&g_ytv_media_volume_pct,__ATOMIC_RELAXED)/100.0);
+    const double volume = p->volume;
     SbMutexRelease(&p->mutex);
-    if (volume != last_volume) {
-      int v[2] = {volume, volume};
-      sceAudioOutSetVolume(p->port,
-          (SceAudioOutChannelFlag)(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), v);
-      last_volume = volume;
-    }
     if (take == 0) {
       SbConditionVariableSignal(&p->cond);
       sceKernelDelayThread(4000);
       continue;
     }
     for (int i = take; i < kAudioGrain; i++) block[2 * i] = block[2 * i + 1] = 0;
-    sceAudioOutOutput(p->port, block);
-      g_ytv_audio_active_us = now_us();
-    if (rec >= 0) sceIoWrite(rec, block, sizeof(block));
+    output_block(volume);
     SbMutexAcquire(&p->mutex);
     if (!p->seek_pending) {
       p->frames_played += (uint64_t)take;

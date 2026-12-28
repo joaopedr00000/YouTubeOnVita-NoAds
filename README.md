@@ -172,9 +172,12 @@ Open **Add-ons** with **SELECT** or a three-finger tap. These tools extend the o
 |:--|:--|
 | **Player settings** | Download, screenshots, sleep timer (from 5 min), Black Screen, Darken Screen, Video filtering, Aspect Ratio and Vertical (Shorts) |
 | **Downloads** | MP4 video or locally encoded MP3 audio, saved list with 5 items per page |
-| **Settings** | Download quality and format, L/R controls, input lock, language, Inverted screen, and a dedicated **Modifications** submenu for the independent playback filters |
+| **Settings** | Download quality and format, L/R controls, input lock, language, Inverted screen, and **Tweaks** |
+| **Tweaks** | AdBlock, SponsorBlock and Volume boost (off by default, up to +30% for media playback) |
 | **Screen and info** | Full HD (beta), performance, clock, battery, UI sounds and UI sounds volume |
 | **Vita Settings** | System Settings shortcut (subject to available memory) |
+
+**Volume boost:** Open **SELECT → Settings → Tweaks → Volume boost**. Use left/right for 5% steps, or press X to cycle through the levels. The app saves your choice. At +30%, the right stick can bring playback to 130%. The player reduces extra gain near peak levels to prevent clipping. Menu sounds and downloaded files stay unchanged.
 
 <table align="center">
   <tbody>
